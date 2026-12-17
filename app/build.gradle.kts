@@ -29,7 +29,11 @@ val hasReleaseSigning = releaseStoreFile?.exists() == true &&
 
 android {
     namespace = "com.massbim.adhunter"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId = "com.massbim.adhunter"
@@ -71,13 +75,16 @@ android {
     }
 
     buildFeatures {
+        buildConfig = true
         compose = true
     }
 }
 
 dependencies {
-    val composeBom = platform("androidx.compose:compose-bom:2026.09.00")
+    val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
     implementation(composeBom)
+
+    implementation("com.github.bimofakot:android-core:v0.1.0")
 
     implementation("androidx.core:core-ktx:1.19.1")
     implementation("androidx.activity:activity-compose:1.13.0")
