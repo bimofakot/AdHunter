@@ -33,17 +33,52 @@ jobs:
             echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
 
-  release:
-    name: Build & Terbitkan Rilis
+  build-and-release:
+    name: Build & Rilis
     needs: check-signing
     if: needs.check-signing.outputs.ready == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
       contents: write
+
     steps:
-      - name: Checkout repositori
+      - name: Checkout repositori beserta seluruh tag
         uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Baca version.properties & hitung versi otomatis
+        id: version_info
+        run: |
+          git fetch --tags --force
+          if [ ! -f "version.properties" ]; then
+            echo "File version.properties tidak ditemukan di root repositori."
+            exit 1
+          fi
+
+          read_prop() {
+            grep -E "^[[:space:]]*$1[[:space:]]*=" version.properties | head -n1 | cut -d'=' -f2- | tr -d '[:space:]'
+          }
+
+          V_MAJOR=$(read_prop "VERSION_MAJOR")
+          V_MINOR=$(read_prop "VERSION_MINOR")
+          V_PATCH=$(read_prop "VERSION_PATCH")
+
+          if ! [[ "$V_MAJOR" =~ ^[0-9]+$ && "$V_MINOR" =~ ^[0-9]+$ && "$V_PATCH" =~ ^[0-9]+$ ]]; then
+            echo "Nilai versi di version.properties tidak valid: MAJOR='$V_MAJOR' MINOR='$V_MINOR' PATCH='$V_PATCH'"
+            exit 1
+          fi
+
+          BASE_VERSION="$((10#$V_MAJOR)).$((10#$V_MINOR)).$((10#$V_PATCH))"
+          VERSION_NAME="${BASE_VERSION}-build${GITHUB_RUN_NUMBER}"
+          VERSION_CODE="${GITHUB_RUN_NUMBER}"
+          TAG="v${VERSION_NAME}"
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "Versi otomatis: versionName=$VERSION_NAME, versionCode=$VERSION_CODE, tag=$TAG"
 
       - name: Validasi Gradle wrapper
         uses: gradle/actions/wrapper-validation@v6.5.0
@@ -53,49 +88,84 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-          cache: gradle
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6.5.0
+        with:
+          add-job-summary: never
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4.0.4
         with:
-          packages: "platform-tools platforms;android-37.0 build-tools;37.0.0"
+          packages: "platform-tools platforms;android-37.2 build-tools;37.0.0"
 
       - name: Beri izin eksekusi gradlew
         run: chmod +x gradlew
+
+      - name: Jalankan Unit Test sebelum Build Release
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
 
       - name: Dekode keystore signing sementara
         env:
           KEYSTORE_BASE64: ${{ secrets.ADHUNTER_KEYSTORE_BASE64 }}
         run: echo "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > "$RUNNER_TEMP/adhunter-release.keystore"
 
-      - name: Build APK rilis & hitung SHA-256
+      - name: Build APK Release Bertanda Tangan
         env:
           ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/adhunter-release.keystore
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ADHUNTER_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ADHUNTER_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ADHUNTER_KEY_PASSWORD }}
         run: |
-          VERSION_NAME="0.1.0-build${GITHUB_RUN_NUMBER}"
           ./gradlew assembleRelease --no-daemon --stacktrace \
-            -PbuildNumber="${GITHUB_RUN_NUMBER}" \
-            -PversionName="${VERSION_NAME}"
-          mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk "dist/AdHunter-v${VERSION_NAME}.apk"
-          ( cd dist && sha256sum "AdHunter-v${VERSION_NAME}.apk" > "AdHunter-v${VERSION_NAME}.apk.sha256" )
+            -PbuildNumber="${{ steps.version_info.outputs.version_code }}" \
+            -PversionName="${{ steps.version_info.outputs.version_name }}"
+
+      - name: Siapkan APK, Catatan Rilis & SHA256SUMS.txt
+        id: prepare_artifacts
+        env:
+          VERSION_TAG: ${{ steps.version_info.outputs.tag }}
+        run: |
+          OUT_APK="AdHunter-${VERSION_TAG}.apk"
+          mkdir -p release-artifacts
+          cp app/build/outputs/apk/release/app-release.apk "release-artifacts/${OUT_APK}"
+          (cd release-artifacts && sha256sum "${OUT_APK}" > "SHA256SUMS.txt")
+          SHA256_HASH=$(cut -d ' ' -f1 "release-artifacts/SHA256SUMS.txt")
+          echo "sha256=$SHA256_HASH" >> "$GITHUB_OUTPUT"
+          echo "apk_file=$OUT_APK" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "Pembaruan stabilitas dan peningkatan performa AdHunter ${VERSION_TAG}."
+            echo ""
+            echo "<details>"
+            echo "<summary>Verifikasi Keamanan (SHA-256)</summary>"
+            echo ""
+            echo "\`${OUT_APK}\`:"
+            echo "\`\`\`"
+            echo "$SHA256_HASH"
+            echo "\`\`\`"
+            echo "</details>"
+          } > release-artifacts/release_notes.md
 
       - name: Hapus keystore sementara
         if: always()
         run: rm -f "$RUNNER_TEMP/adhunter-release.keystore"
 
-      - name: Terbitkan GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Buat dan push tag rilis ke GitHub
         run: |
-          VERSION_NAME="0.1.0-build${GITHUB_RUN_NUMBER}"
-          gh release create "v${VERSION_NAME}" \
-            "dist/AdHunter-v${VERSION_NAME}.apk" \
-            "dist/AdHunter-v${VERSION_NAME}.apk.sha256" \
-            --title "AdHunter v${VERSION_NAME}" \
-            --generate-notes \
-            --latest
-            
+          TAG="${{ steps.version_info.outputs.tag }}"
+          git config user.name "Massbim Dev Release Bot"
+          git config user.email "bimo@massbim.my.id"
+          git tag -a "$TAG" -m "Rilis AdHunter $TAG"
+          git push origin "$TAG"
+
+      - name: Terbitkan ke GitHub Releases
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.version_info.outputs.tag }}
+          name: AdHunter ${{ steps.version_info.outputs.tag }}
+          generate_release_notes: true
+          body_path: release-artifacts/release_notes.md
+          files: |
+            release-artifacts/${{ steps.prepare_artifacts.outputs.apk_file }}
+            release-artifacts/SHA256SUMS.txt
