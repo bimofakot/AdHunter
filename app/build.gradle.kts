@@ -78,13 +78,18 @@ android {
         buildConfig = true
         compose = true
     }
+
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
 }
 
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
     implementation(composeBom)
 
-    implementation("com.github.bimofakot:android-core:v0.1.0")
+    implementation("com.github.bimofakot.android-core:core-common:v0.5.0")
 
     implementation("androidx.core:core-ktx:1.20.0")
     implementation("androidx.activity:activity-compose:1.13.0")
