@@ -1,3 +1,4 @@
+import java.io.StringReader
 import java.util.Properties
 
 plugins {
@@ -5,23 +6,42 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// CI menimpa nomor build agar setiap rilis punya versionCode yang selalu naik.
-val buildNumber = providers.gradleProperty("buildNumber").orNull?.toIntOrNull()
-val versionNameOverride = providers.gradleProperty("versionName").orNull
+val versionPropsText = providers
+    .fileContents(rootProject.layout.projectDirectory.file("version.properties"))
+    .asText
+    .get()
+val versionProps = Properties().apply { load(StringReader(versionPropsText)) }
 
-// Kunci rilis: env var (CI) diutamakan, lalu keystore.properties lokal yang diabaikan git.
+val appVersionMajor = versionProps.getProperty("VERSION_MAJOR")?.trim()?.toInt()
+    ?: error("VERSION_MAJOR tidak ditemukan di version.properties")
+val appVersionMinor = versionProps.getProperty("VERSION_MINOR")?.trim()?.toInt()
+    ?: error("VERSION_MINOR tidak ditemukan di version.properties")
+val appVersionPatch = versionProps.getProperty("VERSION_PATCH")?.trim()?.toInt()
+    ?: error("VERSION_PATCH tidak ditemukan di version.properties")
+val appVersionBuild = versionProps.getProperty("VERSION_BUILD")?.trim()?.toInt() ?: 0
+
+val computedVersionCode =
+    (appVersionMajor * 1_000_000) +
+        (appVersionMinor * 10_000) +
+        (appVersionPatch * 100) +
+        appVersionBuild
+val computedVersionName = "$appVersionMajor.$appVersionMinor.$appVersionPatch"
+
+// Kunci rilis: env var CI (SIGNING_* / KEYSTORE_FILE) diutamakan, lalu fallback ANDROID_KEYSTORE_* dan keystore.properties lokal.
 val keystoreProperties = Properties().apply {
     val file = rootProject.file("keystore.properties")
     if (file.exists()) file.inputStream().use { load(it) }
 }
 
-fun signingValue(envName: String, propertyName: String): String? =
-    System.getenv(envName) ?: keystoreProperties.getProperty(propertyName)
+fun signingValue(envNames: List<String>, propertyName: String): String? =
+    envNames.firstNotNullOfOrNull { System.getenv(it)?.takeIf { v -> v.isNotBlank() } }
+        ?: keystoreProperties.getProperty(propertyName)?.takeIf { it.isNotBlank() }
 
-val releaseStoreFile = signingValue("ANDROID_KEYSTORE_PATH", "storeFile")?.let { rootProject.file(it) }
-val releaseStorePassword = signingValue("ANDROID_KEYSTORE_PASSWORD", "storePassword")
-val releaseKeyAlias = signingValue("ANDROID_KEY_ALIAS", "keyAlias")
-val releaseKeyPassword = signingValue("ANDROID_KEY_PASSWORD", "keyPassword")
+val releaseStoreFile = signingValue(listOf("KEYSTORE_FILE", "ANDROID_KEYSTORE_PATH"), "storeFile")
+    ?.let { rootProject.file(it) }
+val releaseStorePassword = signingValue(listOf("SIGNING_STORE_PASSWORD", "ANDROID_KEYSTORE_PASSWORD"), "storePassword")
+val releaseKeyAlias = signingValue(listOf("SIGNING_KEY_ALIAS", "ANDROID_KEY_ALIAS"), "keyAlias")
+val releaseKeyPassword = signingValue(listOf("SIGNING_KEY_PASSWORD", "ANDROID_KEY_PASSWORD"), "keyPassword")
 val hasReleaseSigning = releaseStoreFile?.exists() == true &&
     !releaseStorePassword.isNullOrBlank() &&
     !releaseKeyAlias.isNullOrBlank() &&
@@ -39,8 +59,8 @@ android {
         applicationId = "com.massbim.adhunter"
         minSdk = 26
         targetSdk = 37
-        versionCode = buildNumber ?: 1
-        versionName = versionNameOverride ?: "0.1.0"
+        versionCode = computedVersionCode
+        versionName = computedVersionName
     }
 
     signingConfigs {
